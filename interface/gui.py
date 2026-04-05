@@ -9,10 +9,12 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from input.voice_input import voice_to_text
+from input.voice_input import capture_voice
 from ml_model.predict_level import predict_level
 from nlp.text_analysis import analyze_text
+from nlp.voice_confidence import combine_voice_confidence, linguistic_delivery_score
 from recommendation.recommendation_engine import generate_recommendation
+from scoring.performance_score import compute_performance_scores
 
 # Appearance
 ctk.set_appearance_mode("dark")
@@ -82,7 +84,7 @@ class VoiceVisualizer:
 USER_GUIDE_MARKDOWN = """
 ## Welcome
 
-Student Performance Coach analyzes your English writing or speech transcript and estimates your **CEFR-style level** (from the trained model), plus vocabulary diversity, grammar issue count, sentiment, and tailored recommendations.
+Student Performance Coach analyzes your English writing or speech transcript and estimates your **CEFR-style level** (from the trained model), plus vocabulary diversity, grammar issue count, sentiment, a **performance scoring** breakdown, **voice confidence** (after microphone capture), and tailored recommendations.
 
 ---
 
@@ -119,7 +121,9 @@ Student Performance Coach analyzes your English writing or speech transcript and
 | **Vocabulary score** | Unique words ÷ total words (higher = more varied vocabulary in this sample). |
 | **Grammar errors** | Count of issues reported by LanguageTool for this text. |
 | **Sentiment** | Positive / Neutral / Negative from TextBlob polarity. |
-| **Recommendations** | Rule-based suggestions combining NLP signals and predicted level. |
+| **Recommendations** | Rule-based suggestions combining NLP signals, scores, and predicted level. |
+| **Performance score** | Weighted 0–100 from grammar quality, vocabulary, sentiment, level — plus voice when your text still matches the last voice transcript. |
+| **Voice confidence** | After **Start voice input**, combines Google STT confidence with a transcript check for hedging/filler words. **High / Medium / Low** labels guide delivery practice. |
 
 ---
 
@@ -160,7 +164,7 @@ def launch_app() -> None:
 
     subtitle = ctk.CTkLabel(
         header,
-        text="English level, vocabulary, grammar, sentiment — with voice capture",
+        text="Performance scoring, voice confidence, level & NLP — with microphone capture",
         font=ctk.CTkFont(family="Segoe UI", size=14),
         text_color=MUTED,
     )
@@ -266,6 +270,8 @@ def launch_app() -> None:
 
     voice_lock = threading.Lock()
     voice_busy = {"on": False}
+    last_voice_text: str | None = None
+    last_voice_bundle: dict | None = None
 
     def set_result_text(message: str) -> None:
         result_box.configure(state="normal")
@@ -281,34 +287,99 @@ def launch_app() -> None:
         try:
             result = analyze_text(text)
             level = predict_level(text)
-            recommendation = generate_recommendation(result, level)
         except Exception as exc:  # noqa: BLE001 — surface errors in UI
             set_result_text(f"Analysis failed:\n\n{exc!s}")
             return
 
+        voice_for_overall: float | None = None
+        voice_for_recommendations: dict | None = None
+        if last_voice_bundle is not None and last_voice_text is not None:
+            if text.strip() == last_voice_text.strip():
+                voice_for_overall = float(last_voice_bundle["combined_0_100"])
+                voice_for_recommendations = last_voice_bundle
+
+        perf = compute_performance_scores(text, result, level, voice_for_overall)
+        recommendation = generate_recommendation(
+            result,
+            level,
+            performance=perf,
+            voice_info=voice_for_recommendations,
+        )
+
+        subs = perf["subscores"]
+        voice_block = ""
+        if last_voice_bundle is not None:
+            vb = last_voice_bundle
+            voice_block = (
+                "\n--- Voice confidence (last capture) ---\n"
+                f"STT confidence: {vb['stt_percent']:.1f}%\n"
+                f"Linguistic delivery (from transcript): {vb['linguistic_delivery_0_100']:.1f} / 100\n"
+                f"Combined voice score: {vb['combined_0_100']:.1f} / 100  →  {vb['label']}\n"
+            )
+            if voice_for_overall is None:
+                voice_block += (
+                    "(Voice weight not applied to overall — text was edited after capture.)\n"
+                )
+            else:
+                voice_block += "(Voice included in overall performance weights.)\n"
+
         out = (
-            f"English level: {level}\n\n"
-            f"Vocabulary score: {result['vocab_score']:.2f}\n"
+            "=== Student performance score ===\n"
+            f"Overall: {perf['overall_0_100']} / 100  |  Grade: {perf['letter']}  |  Tier: {perf['tier']}\n"
+            f"Words analyzed: {perf['word_count']}\n\n"
+            "Subscores (0–100):\n"
+            f"  Grammar quality:      {subs['grammar_quality']}\n"
+            f"  Vocabulary richness:  {subs['vocabulary_richness']}\n"
+            f"  Sentiment tone:       {subs['sentiment_tone']}\n"
+            f"  Level estimate:       {subs['level_estimate']}\n"
+        )
+        if subs["voice_confidence"] is not None:
+            out += f"  Voice confidence:     {subs['voice_confidence']}\n"
+        else:
+            out += "  Voice confidence:     (not in overall — use voice input and keep text unchanged, or N/A)\n"
+
+        out += (
+            "\n--- NLP summary ---\n"
+            f"English level (model): {level}\n"
+            f"Vocabulary ratio: {result['vocab_score']:.2f}\n"
             f"Grammar issues: {result['grammar_errors']}\n"
-            f"Sentiment: {result['sentiment']}\n\n"
+            f"Sentiment: {result['sentiment']}\n"
+            f"{voice_block}\n"
             f"Recommendations:\n{recommendation}\n"
         )
         set_result_text(out)
 
-    def on_voice_finished(text: str | None, error: str | None) -> None:
+    def on_voice_finished(text: str | None, error: str | None, voice_bundle: dict | None) -> None:
+        nonlocal last_voice_text, last_voice_bundle
         visualizer.stop()
         voice_btn.configure(state="normal", text="Start voice input")
         voice_busy["on"] = False
         if error:
+            last_voice_bundle = None
+            last_voice_text = None
             status_label.configure(text="Voice input failed — see results panel")
             set_result_text(f"Voice input error:\n\n{error}")
             return
         if text:
+            last_voice_text = text.strip()
+            last_voice_bundle = voice_bundle
             text_box.delete("1.0", "end")
             text_box.insert("1.0", text.strip())
-            status_label.configure(text="Transcription complete — review text, then Analyze")
-            set_result_text("Transcription placed in the text area.\nClick Analyze to run the coach.")
+            status_label.configure(
+                text=f"Transcribed — voice: {voice_bundle['label']} confidence — click Analyze"
+            )
+            vb = voice_bundle
+            set_result_text(
+                "Transcription placed in the text area.\n\n"
+                "--- Voice confidence (this capture) ---\n"
+                f"STT confidence: {vb['stt_percent']:.1f}%\n"
+                f"Linguistic delivery: {vb['linguistic_delivery_0_100']:.1f} / 100\n"
+                f"Combined: {vb['combined_0_100']:.1f} / 100  →  {vb['label']}\n\n"
+                "Click Analyze for full performance scoring (voice counts if you do not edit the text)."
+            )
         else:
+            last_voice_bundle = None
+            last_voice_text = None
             status_label.configure(text="No speech recognized")
             set_result_text("No speech was recognized. Try again, speak clearly, and check your microphone.")
 
@@ -325,11 +396,16 @@ def launch_app() -> None:
 
         def worker() -> None:
             try:
-                captured = voice_to_text(phrase_time_limit=20)
+                cap = capture_voice(phrase_time_limit=20)
+                ling = linguistic_delivery_score(cap.text)
+                vbundle = combine_voice_confidence(cap.stt_confidence, ling)
             except Exception as exc:  # noqa: BLE001
-                root.after(0, lambda: on_voice_finished(None, str(exc)))
+                root.after(0, lambda e=str(exc): on_voice_finished(None, e, None))
                 return
-            root.after(0, lambda: on_voice_finished(captured, None))
+            root.after(
+                0,
+                lambda t=cap.text, b=vbundle: on_voice_finished(t, None, b),
+            )
 
         threading.Thread(target=worker, daemon=True).start()
 

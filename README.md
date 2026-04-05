@@ -1,6 +1,6 @@
 # Student Performance Coach
 
-A desktop Python application that evaluates English text (typed or transcribed from speech). It estimates an **English level** using a small trained classifier, reports **vocabulary diversity**, **grammar issue count**, **sentiment**, and generates **coaching recommendations**.
+A desktop Python application that evaluates English text (typed or transcribed from speech). It estimates an **English level** using a small trained classifier, reports **vocabulary diversity**, **grammar issue count**, **sentiment**, runs a **student performance scoring** system (0–100 with grade band), detects **voice confidence** after speech capture (STT confidence plus transcript delivery cues), and generates **coaching recommendations**.
 
 ---
 
@@ -11,6 +11,16 @@ A desktop Python application that evaluates English text (typed or transcribed f
 - **Listening animation**: a bar visualizer runs while the app is waiting for speech (activity indicator, not a calibrated volume meter).
 - **In-app User guide** tab with step-by-step instructions, result explanations, and troubleshooting hints.
 - **Multiline text editor** for paragraphs or short essays before analysis.
+- **Performance scoring**: weighted subscores (grammar, vocabulary, sentiment, predicted level, and optionally voice) with an overall 0–100 score, letter **A–F**, and a plain-language **tier** (e.g. Good / Developing).
+- **Voice confidence**: after each capture, shows Google **STT confidence** (0–100%), a **linguistic delivery** score from the transcript (hedging/filler penalties), a **combined** score, and a **High / Medium / Low** label. If you **Analyze** without changing the transcript, the combined voice score is included in the overall performance weights.
+
+---
+
+## Screenshot — sample results
+
+Example of the **Analyze** tab after **Analyze** is run: performance score (overall, grade, tier, subscores), NLP summary, voice confidence from the last capture (when applicable), and recommendations.
+
+![Student Performance Coach — sample analysis results](Screenshot/image%201.png)
 
 ---
 
@@ -21,9 +31,11 @@ A desktop Python application that evaluates English text (typed or transcribed f
 | `ml_model/train_model.py` | Trains a `CountVectorizer` + `MultinomialNB` model on `data/training_dataset.csv` and saves `ml_model/english_level_model.pkl`. |
 | `ml_model/predict_level.py` | Loads the pickle and predicts a level label for the current text. |
 | `nlp/text_analysis.py` | Orchestrates grammar (LanguageTool), vocabulary ratio (TextBlob), and sentiment (TextBlob). |
-| `recommendation/recommendation_engine.py` | Builds textual recommendations from NLP outputs and predicted level. |
+| `nlp/voice_confidence.py` | Merges recognizer confidence with transcript-based delivery scoring; assigns High/Medium/Low. |
+| `scoring/performance_score.py` | Computes 0–100 subscores, weighted overall, letter grade, and tier. |
+| `recommendation/recommendation_engine.py` | Builds recommendations from NLP outputs, level, performance scores, and voice signals. |
 | `interface/gui.py` | Main window: text area, voice controls, visualizer, results, and user guide. |
-| `input/voice_input.py` | Microphone capture and speech-to-text. |
+| `input/voice_input.py` | Microphone capture, `capture_voice()` returning transcript + STT confidence (`with_confidence=True`). |
 
 ---
 
@@ -95,8 +107,8 @@ python app.py
 
 1. **Enter text** in the large box, or click **Start voice input**.
 2. While listening, the **wave-style bars** animate to show the app is active; speak in **English**, clearly, with minimal background noise.
-3. After transcription, **edit** the text if the recognizer misheard anything.
-4. Click **Analyze** to refresh vocabulary, grammar count, sentiment, predicted level, and recommendations.
+3. After transcription, the app shows **voice confidence** for that capture. **Edit** the text only if the recognizer misheard — if you change it, voice is still shown for reference but **no longer** counts toward the overall performance weight.
+4. Click **Analyze** for **performance scoring** (overall + subscores), NLP summary, voice block (last capture), and recommendations.
 5. Read outputs in the **Results** panel below.
 
 ### User guide tab
@@ -115,7 +127,9 @@ Under the buttons, the status line shows whether the microphone is idle, listeni
 - **Vocabulary score** — `unique words / total words` in the sample (higher often means more lexical variety in that snippet).
 - **Grammar issues** — Number of matches from LanguageTool; not a school grade, but a useful relative signal.
 - **Sentiment** — Positive / Neutral / Negative from TextBlob polarity.
-- **Recommendations** — Rule-based suggestions combining the above signals.
+- **Performance score** — **Overall** 0–100 from weighted subscores: grammar quality (vs. errors per word count), vocabulary richness (ratio × 100), sentiment tone mapping, and level-based alignment. With an unchanged **voice** transcript, **voice confidence** is added at 15% weight (other weights slightly reduced). **Letter** A–F and **tier** summarize the overall.
+- **Voice confidence** — **STT** reflects the recognizer’s reported confidence (Google may omit it; the client library then assumes a mid value). **Linguistic delivery** penalizes frequent hedging (“I think”, “maybe”) and fillers (“um”, “uh”, “like”) in the transcript. **Combined** blends both; **High/Medium/Low** is for quick feedback, not clinical assessment.
+- **Recommendations** — Rule-based suggestions combining NLP, scores, level, and voice label when applicable.
 
 ---
 
@@ -137,9 +151,13 @@ student-performance-coach/
 │   └── english_level_model.pkl   # created after training
 ├── nlp/
 │   ├── text_analysis.py
+│   ├── voice_confidence.py
 │   ├── grammar_check.py
 │   ├── vocabulary_analysis.py
 │   └── sentiment_analysis.py
+├── scoring/
+│   ├── __init__.py
+│   └── performance_score.py
 ├── recommendation/
 │   └── recommendation_engine.py
 └── utils/
