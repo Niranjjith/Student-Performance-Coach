@@ -4,3 +4,4 @@ textblob
 scikit-learn
 nltk
 language-tool-python
+customtkinter>=5.2.0
