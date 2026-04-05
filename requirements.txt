@@ -1,0 +1,6 @@
+speechrecognition
+pyaudio
+textblob
+scikit-learn
+nltk
+language-tool-python
